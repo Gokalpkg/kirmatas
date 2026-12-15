@@ -36,6 +36,12 @@ class Paddle {
   double squashScaleX = 1.0;
   double squashScaleY = 1.0;
 
+  /// Kinetic Dash-Strike glow & Coyote Edge-Rescue sweep envelope
+  double dashStrikeTimer = 0.0;
+  double coyoteTimer = 0.0;
+  double coyoteLeftX = 0.0;
+  double coyoteRightX = 0.0;
+
   Paddle({
     required this.x,
     required this.y,
@@ -69,6 +75,16 @@ class Paddle {
 
   void update(double dt) {
     velocityX = (x - prevX) / (dt > 0.0001 ? dt : 0.016);
+    if ((x - prevX).abs() > 0.5) {
+      coyoteLeftX = math.min(prevX, x);
+      coyoteRightX = math.max(prevX + width, x + width);
+      coyoteTimer = 0.065;
+    } else if (coyoteTimer > 0) {
+      coyoteTimer = (coyoteTimer - dt).clamp(0.0, 1.0);
+    }
+    if (dashStrikeTimer > 0) {
+      dashStrikeTimer = (dashStrikeTimer - dt).clamp(0.0, 1.0);
+    }
     prevX = x;
 
     // Rock-solid classic paddle: No tilting or wobbling when moving left/right

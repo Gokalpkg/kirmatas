@@ -115,6 +115,9 @@ class Ball {
   double pulseBoostTimer = 0.0;
   dynamic lastHitBrick;
   double lastHitBrickCooldown = 0.0;
+  double prevY = 0.0;
+  double spin = 0.0;
+  double? pendingLaunchAngle;
 
   bool get isClutchOvercharged => clutchOverchargeTimer > 0;
   bool get isPulseBoosted => pulseBoostTimer > 0;
@@ -142,6 +145,7 @@ class Ball {
     this.cornerBoostTimer = 0.0,
     this.megaTimer = 0.0,
   }) : isStuck = isStuck ?? (vx == 0.0 && vy == 0.0),
+       prevY = y,
        fireballPierceCount = fireballPierceCount ?? ((isFireball || isPierce) ? 12 : 0);
 
   double get effectiveRadius => megaTimer > 0 ? (radius * 1.85).clamp(13.0, 16.0) : radius;
@@ -208,7 +212,13 @@ class Ball {
       }
     }
 
+    if (spin.abs() > 0.005) {
+      spin *= exp(-3.2 * dt);
+      if (spin.abs() <= 0.005) spin = 0.0;
+    }
+
     if (!isStuck) {
+      prevY = y;
       x += vx * dt;
       y += vy * dt;
 

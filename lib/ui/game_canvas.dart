@@ -3482,11 +3482,34 @@ class _GameWorldPainter extends CustomPainter {
     final ox = c.chaosHomeX;
     final oy = c.chaosFloorY;
 
-    // 1. Floor guard boundary line
+    // 1. Floor guard boundary line & Danger-Zone Crimson Escalation
+    final boardHealth = c.chaosBoardHealth;
+    if (boardHealth.isDangerZone) {
+      final dangerY = oy - 36.0;
+      final dangerPulse = 0.45 + 0.55 * (sin(time * (boardHealth.isCriticalDanger ? 14.0 : 8.0)) * 0.5 + 0.5);
+      _stroke
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = boardHealth.isCriticalDanger ? 2.4 : 1.6
+        ..color = _ca(const Color(0xFFFF1744), dangerPulse);
+      _drawDashedLine(canvas, Offset(0, dangerY), Offset(c.screenWidth, dangerY), _stroke, dashWidth: 10.0, dashSpace: 6.0);
+
+      for (final cb in boardHealth.criticalBricks) {
+        final cRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(cb.x - 1.5, cb.y - 1.5, cb.width + 3.0, cb.height + 3.0),
+          const Radius.circular(5.0),
+        );
+        _stroke
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0
+          ..color = _ca(const Color(0xFFFF1744), dangerPulse);
+        canvas.drawRRect(cRect, _stroke);
+      }
+    }
+
     _stroke
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.6
-      ..color = const Color(0x6600E5FF);
+      ..color = boardHealth.isCriticalDanger ? const Color(0xAAFF5252) : const Color(0x6600E5FF);
     canvas.drawLine(Offset(0, oy), Offset(c.screenWidth, oy), _stroke);
     _stroke
       ..strokeWidth = 0.8
@@ -3565,149 +3588,75 @@ class _GameWorldPainter extends CustomPainter {
 
     if (c.status != GameStatus.ready) return;
 
-    // 5. Raycast Trajectory with 1st Bounce Reflection
-    var dx = c.chaosAimX - ox;
-    var dy = c.chaosAimY - oy;
-    if (!c.chaosAiming || dy >= -10) {
-      dx = 0;
-      dy = -1;
-    }
-    final angle = atan2(dy, dx);
-    final clampedAngle = angle.clamp(-pi + 0.16, -0.16);
-    final rayDirX = cos(clampedAngle);
-    final rayDirY = sin(clampedAngle);
+    // 5. Pure 2-Bounce Raycast Trajectory + Target Brick Anticipation Highlight
+    final aim = c.chaosAimPreview;
+    if (aim == null) return;
 
-    const ballR = 5.2;
-    final leftWallX = ballR;
-    final rightWallX = c.screenWidth - ballR;
-    const ceilingY = 36.0 + ballR;
-
-    double closestT = double.infinity;
-    double hitNormX = 0.0;
-    double hitNormY = 1.0;
-
-    // Ray vs Left Wall
-    if (rayDirX < 0) {
-      final t = (leftWallX - ox) / rayDirX;
-      if (t > 1.0 && t < closestT) {
-        closestT = t;
-        hitNormX = 1.0;
-        hitNormY = 0.0;
-      }
-    }
-    // Ray vs Right Wall
-    if (rayDirX > 0) {
-      final t = (rightWallX - ox) / rayDirX;
-      if (t > 1.0 && t < closestT) {
-        closestT = t;
-        hitNormX = -1.0;
-        hitNormY = 0.0;
-      }
-    }
-    // Ray vs Ceiling
-    if (rayDirY < 0) {
-      final t = (ceilingY - oy) / rayDirY;
-      if (t > 1.0 && t < closestT) {
-        closestT = t;
-        hitNormX = 0.0;
-        hitNormY = 1.0;
-      }
-    }
-
-    // Ray vs Bricks
-    for (final b in c.bricks) {
-      if (!b.isAlive || b.isBallPickup) continue;
-      final minX = b.x - ballR;
-      final maxX = b.x + b.width + ballR;
-      final minY = b.y - ballR;
-      final maxY = b.y + b.height + ballR;
-
-      double tNear = -double.infinity;
-      double tFar = double.infinity;
-      double nx = 0, ny = 0;
-
-      // X-slab
-      if (rayDirX.abs() > 0.0001) {
-        double tx1 = (minX - ox) / rayDirX;
-        double tx2 = (maxX - ox) / rayDirX;
-        double normX1 = -1.0;
-        if (tx1 > tx2) {
-          final temp = tx1; tx1 = tx2; tx2 = temp;
-          normX1 = 1.0;
-        }
-        if (tx1 > tNear) {
-          tNear = tx1;
-          nx = normX1;
-          ny = 0;
-        }
-        tFar = min(tFar, tx2);
-      } else if (ox < minX || ox > maxX) {
-        continue;
-      }
-
-      // Y-slab
-      if (rayDirY.abs() > 0.0001) {
-        double ty1 = (minY - oy) / rayDirY;
-        double ty2 = (maxY - oy) / rayDirY;
-        double normY1 = -1.0;
-        if (ty1 > ty2) {
-          final temp = ty1; ty1 = ty2; ty2 = temp;
-          normY1 = 1.0;
-        }
-        if (ty1 > tNear) {
-          tNear = ty1;
-          nx = 0;
-          ny = normY1;
-        }
-        tFar = min(tFar, ty2);
-      } else if (oy < minY || oy > maxY) {
-        continue;
-      }
-
-      if (tFar >= tNear && tNear > 2.0 && tNear < closestT) {
-        closestT = tNear;
-        hitNormX = nx;
-        hitNormY = ny;
-      }
-    }
-
-    if (closestT.isInfinite || closestT <= 0) return;
-
-    final hitX = ox + rayDirX * closestT;
-    final hitY = oy + rayDirY * closestT;
-
-    // Reflected ray direction: v' = v - 2*(v.n)*n
-    final dot = rayDirX * hitNormX + rayDirY * hitNormY;
-    final bounceDirX = rayDirX - 2.0 * dot * hitNormX;
-    final bounceDirY = rayDirY - 2.0 * dot * hitNormY;
-
-    // A) Draw Primary Aim Laser (Origin -> Hit)
-    for (double t = 16.0; t < closestT; t += 13.0) {
-      final p = (t / closestT).clamp(0.0, 1.0);
+    // A) Draw Primary Aim Laser (Origin -> 1st Hit)
+    for (double t = 16.0; t < aim.hitDistance; t += 13.0) {
+      final p = (t / aim.hitDistance).clamp(0.0, 1.0);
       final alpha = (0.95 - p * 0.20).clamp(0.3, 0.95);
-      _fill.color = _ca(const Color(0xFF00E5FF), alpha);
-      canvas.drawCircle(Offset(ox + rayDirX * t, oy + rayDirY * t), 2.2, _fill);
+      _fill
+        ..style = PaintingStyle.fill
+        ..shader = null
+        ..color = _ca(aim.isLethal ? const Color(0xFFFFD54F) : const Color(0xFF00E5FF), alpha);
+      canvas.drawCircle(Offset(aim.originX + aim.rayDirX * t, aim.originY + aim.rayDirY * t), 2.2, _fill);
     }
 
-    // B) Glowing Impact Reticle at Hit Point
+    // B) Glowing Impact Reticle at 1st Hit Point
     final reticlePulse = 1.0 + 0.18 * sin(time * 16.0);
+    final reticleColor = aim.isLethal ? const Color(0xFFFFD700) : const Color(0xFF00E5FF);
     _stroke
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.6
-      ..color = const Color(0xFF00E5FF);
-    canvas.drawCircle(Offset(hitX, hitY), 6.0 * reticlePulse, _stroke);
+      ..color = reticleColor;
+    canvas.drawCircle(Offset(aim.hitX, aim.hitY), 6.0 * reticlePulse, _stroke);
     _fill
       ..style = PaintingStyle.fill
       ..color = Colors.white;
-    canvas.drawCircle(Offset(hitX, hitY), 2.2, _fill);
+    canvas.drawCircle(Offset(aim.hitX, aim.hitY), 2.2, _fill);
 
-    // C) Draw Secondary Reflected Beam (Hit -> Bounce Direction)
-    const bounceLength = 135.0;
-    for (double t = 10.0; t < bounceLength; t += 12.0) {
-      final p = (t / bounceLength).clamp(0.0, 1.0);
-      final alpha = (0.75 * (1.0 - p)).clamp(0.08, 0.75);
-      _fill.color = _ca(const Color(0xFFFFD54F), alpha);
-      canvas.drawCircle(Offset(hitX + bounceDirX * t, hitY + bounceDirY * t), 1.7 * (1.0 - p * 0.4), _fill);
+    // C) Clamped Secondary Reflected Beam (stops accurately at 2nd brick/wall!)
+    final bounceLen = aim.secondHitDistance;
+    for (double t = 10.0; t < bounceLen; t += 12.0) {
+      final p = (t / max(1.0, bounceLen)).clamp(0.0, 1.0);
+      final alpha = (0.82 * (1.0 - p * 0.65)).clamp(0.12, 0.82);
+      _fill.color = _ca(aim.isBankShot ? const Color(0xFFFFD700) : const Color(0xFFFFD54F), alpha);
+      canvas.drawCircle(
+        Offset(aim.hitX + aim.bounceDirX * t, aim.hitY + aim.bounceDirY * t),
+        1.8 * (1.0 - p * 0.35),
+        _fill,
+      );
+    }
+
+    // D) Bank-Shot 2nd Impact Reticle
+    if (aim.secondHitWasBrick) {
+      _stroke
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = const Color(0xFFFFD700);
+      canvas.drawCircle(Offset(aim.secondHitX, aim.secondHitY), 4.8 * reticlePulse, _stroke);
+    }
+
+    // E) Anticipation Highlight on Targeted Brick (Master Spec §6: color glow before release)
+    final target = aim.targetBrick;
+    if (target != null && target.isAlive) {
+      final pulse = 0.55 + 0.45 * (sin(time * 14.0) * 0.5 + 0.5);
+      final hlColor = aim.isLethal ? const Color(0xFFFFD700) : const Color(0xFF00E5FF);
+      final tRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(target.x - 2.0, target.y - 2.0, target.width + 4.0, target.height + 4.0),
+        const Radius.circular(6.0),
+      );
+      _fill
+        ..style = PaintingStyle.fill
+        ..shader = null
+        ..color = _ca(hlColor, aim.isLethal ? 0.24 * pulse : 0.14 * pulse);
+      canvas.drawRRect(tRect, _fill);
+      _stroke
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = aim.isLethal ? 2.4 : 1.7
+        ..color = _ca(hlColor, 0.65 + 0.35 * pulse);
+      canvas.drawRRect(tRect, _stroke);
     }
   }
 
@@ -3976,7 +3925,41 @@ class _GameWorldPainter extends CustomPainter {
       canvas.drawCircle(Offset(vx, rect.top - 2.0), 2.4, _fill);
     }
 
+    // Kinetic Dash-Strike golden rim aura when player slices the ball with a fast sweep
+    if (p.dashStrikeTimer > 0) {
+      final auraAlpha = (p.dashStrikeTimer / 0.25).clamp(0.0, 1.0);
+      _stroke
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6
+        ..color = _ca(const Color(0xFFFFD700), auraAlpha * 0.85);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect.inflate(2.5), Radius.circular(rect.height / 2 + 2.0)),
+        _stroke,
+      );
+    }
+
     canvas.restore();
+
+    // Stuck-Ball Launch Aim Preview (matches GameController.getStuckBallLaunchAngle 100%)
+    if (c.status == GameStatus.ready || p.isSticky) {
+      final stuckBalls = c.balls.where((b) => b.isStuck).toList();
+      for (int idx = 0; idx < stuckBalls.length; idx++) {
+        final b = stuckBalls[idx];
+        final angle = c.getStuckBallLaunchAngle(b, index: idx, totalStuck: stuckBalls.length);
+        final dx = sin(angle);
+        final dy = -cos(angle);
+        const previewLen = 96.0;
+        for (double t = 14.0; t < previewLen; t += 12.0) {
+          final frac = t / previewLen;
+          final alpha = (0.52 * (1.0 - frac)).clamp(0.08, 0.52);
+          _fill
+            ..style = PaintingStyle.fill
+            ..shader = null
+            ..color = _ca(c.activePaddleSkin.glowColor, alpha);
+          canvas.drawCircle(Offset(b.x + dx * t, b.y + dy * t), 1.8 * (1.0 - frac * 0.35), _fill);
+        }
+      }
+    }
   }
 
   void _drawPaddleSkinDetails(Canvas canvas, Rect rect, RRect rrect, PaddleSkin skin, double time) {

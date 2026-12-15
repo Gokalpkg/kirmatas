@@ -27,6 +27,8 @@ import 'particle_system.dart';
 import '../config/balance_config.dart';
 import 'game_event_bus.dart';
 import 'notification_service.dart';
+import 'chaos_aim_solver.dart';
+import 'chaos_board_evaluator.dart';
 
 enum ChaosPerkType {
   emberCore,
@@ -263,6 +265,40 @@ class GameController extends ChangeNotifier {
   final List<ChaosPerkType> activeChaosPerks = [];
   int chaosTurnCounter = 0;
   int _chaosHitCounter = 0;
+  int chaosMercyCooldown = 0;
+  int chaosVolleyStreak = 0;
+  int chaosTurnsWithoutBreak = 0;
+  int chaosBricksBrokenThisVolley = 0;
+  static const int chaosStreakGraceTurns = 2;
+
+  /// Live snapshot of BBTAN board pressure for danger visuals and mercy fairness.
+  ChaosBoardHealth get chaosBoardHealth => currentMode == GameMode.chaos
+      ? ChaosBoardEvaluator.evaluate(
+          bricks: bricks,
+          chaosFloorY: chaosFloorY,
+          chaosStock: chaosStock,
+        )
+      : ChaosBoardHealth.empty;
+
+  /// Live 2-bounce BBTAN aim prediction + anticipation target brick.
+  ChaosAimResult? get chaosAimPreview => currentMode == GameMode.chaos && status == GameStatus.ready
+      ? ChaosAimSolver.solve(
+          originX: chaosHomeX,
+          originY: chaosFloorY,
+          aimX: chaosAimX,
+          aimY: chaosAimY,
+          isAiming: chaosAiming,
+          screenWidth: screenWidth,
+          bricks: bricks,
+          volleyBallCount: chaosStock,
+          damagePerBall: 1,
+        )
+      : null;
+
+  /// Paddle kinetic & coyote metrics (Arkanoid / Breakout game-feel boost).
+  int paddleCoyoteSavesThisRun = 0;
+  int paddleDashStrikesThisRun = 0;
+  static const double paddleCoyoteEdgeMargin = 6.5;
 
   /// Chaos capsule pacing: falling capsules arrive one at a time and each
   /// drop starts a breathing-room cooldown, so a single volley can't rain
@@ -940,6 +976,8 @@ class GameController extends ChangeNotifier {
     earlyActionDropGranted = false;
     levelHeartsDropped = 0;
     capsulePityCounter = 0;
+    paddleCoyoteSavesThisRun = 0;
+    paddleDashStrikesThisRun = 0;
     if (!isResume) {
       fishSaveUsedThisRun = false;
     }
@@ -964,6 +1002,10 @@ class GameController extends ChangeNotifier {
       activeChaosPerks.clear();
       chaosTurnCounter = 0;
       _chaosHitCounter = 0;
+      chaosMercyCooldown = 0;
+      chaosVolleyStreak = 0;
+      chaosTurnsWithoutBreak = 0;
+      chaosBricksBrokenThisVolley = 0;
       _chaosCapsuleCooldown = 0;
       chaosSpeedMultiplier = 1.0;
       chaosRecallActive = false;
@@ -1154,6 +1196,12 @@ class GameController extends ChangeNotifier {
     octopusClutchUsedThisStage = false;
     consecutivePaddleHits = 0;
     paddle.x = (screenWidth - paddle.width) / 2;
+    paddle.prevX = paddle.x;
+    paddle.velocityX = 0.0;
+    paddle.dashStrikeTimer = 0.0;
+    paddle.coyoteTimer = 0.0;
+    paddle.coyoteLeftX = paddle.x;
+    paddle.coyoteRightX = paddle.x + paddle.width;
     paddle.y = screenHeight - 110.0;
     paddle.isSticky = false;
     paddle.hasLaser = false;
@@ -1395,6 +1443,24 @@ class GameController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Returns the exact launch angle (radians from straight up, 0 = up) that
+  /// [launchBall] will apply to a stuck ball, so visual aim previews always
+  /// match the real launch trajectory.
+  double getStuckBallLaunchAngle(Ball ball, {int index = 0, int totalStuck = 1}) {
+    if (totalStuck > 1) {
+      return (index - (totalStuck - 1) / 2) * (currentMode == GameMode.chaos ? 0.22 : 0.28);
+    }
+    final offsetNorm = ((ball.x - paddle.centerX) / max(1.0, paddle.width / 2)).clamp(-0.85, 0.85);
+    if (offsetNorm.abs() >= 0.15) {
+      final mag = (offsetNorm.abs() * 0.58).clamp(0.22, 0.55);
+      return offsetNorm.sign * mag;
+    }
+    // Natural launch angle between 15° and 25° (randomly left or right),
+    // cached on the ball so the aim preview and launch direction agree 100%.
+    return ball.pendingLaunchAngle ??=
+        (_rand.nextBool() ? 1.0 : -1.0) * ((15.0 + _rand.nextDouble() * 10.0) * pi / 180.0);
+  }
+
   void launchBall() {
     if (levelTransitionTimer > 0) return;
     showNextLevelButton = false;
@@ -1412,19 +1478,12 @@ class GameController extends ChangeNotifier {
       final ball = stuck[i];
       ball.isStuck = false;
       ball.stuckTimer = 0.0;
+      ball.spin = 0.0;
       final speed = getBaseBallSpeed();
-      if (stuck.length > 1) {
-        final spread = (i - (stuck.length - 1) / 2) * (currentMode == GameMode.chaos ? 0.22 : 0.28);
-        ball.vx = speed * sin(spread);
-        ball.vy = -speed * cos(spread);
-      } else {
-        // Natural launch angle between 15° and 25° (randomly left or right)
-        // Ensures the ball never bounces in a purely vertical idle loop and requires active paddle play
-        final angleDeg = 15.0 + _rand.nextDouble() * 10.0;
-        final angleRad = (_rand.nextBool() ? 1.0 : -1.0) * (angleDeg * pi / 180.0);
-        ball.vx = speed * sin(angleRad);
-        ball.vy = -speed * cos(angleRad);
-      }
+      final angleRad = getStuckBallLaunchAngle(ball, index: i, totalStuck: stuck.length);
+      ball.pendingLaunchAngle = null;
+      ball.vx = speed * sin(angleRad);
+      ball.vy = -speed * cos(angleRad);
       anyLaunched = true;
     }
     if (anyLaunched) {
@@ -1526,6 +1585,7 @@ class GameController extends ChangeNotifier {
     chaosAiming = false;
     chaosSpeedMultiplier = 1.0;
     chaosRecallActive = false;
+    chaosBricksBrokenThisVolley = 0;
     balls.clear();
     _pendingBallsToAdd.clear();
     status = GameStatus.playing;
@@ -1586,7 +1646,13 @@ class GameController extends ChangeNotifier {
       }
 
       stats.level++;
-      stats.score += 300 * stats.level;
+      chaosVolleyStreak++;
+      chaosTurnsWithoutBreak = 0;
+      chaosBricksBrokenThisVolley = 0;
+      chaosMercyCooldown = 0;
+      final streakBonus = min(chaosVolleyStreak, 12) * 50;
+      stats.score += 300 * stats.level + streakBonus;
+      _checkLiveNewRecordCelebration();
       if (AdManager.instance.registerLevelClear()) pendingLevelInterstitial = true;
       // BBTAN SÜREKLİLİK: Top sayısı ASLA 3'e sıfırlanmaz! Biriken tüm toplar korunur.
       chaosStock += chaosPendingExtraBalls;
@@ -1638,8 +1704,69 @@ class GameController extends ChangeNotifier {
     bricks.removeWhere((brick) => !brick.isAlive);
     bricks.removeWhere((brick) => brick.isBallPickup && brick.y + brick.height >= chaosFloorY - 20);
 
+    // BBTAN Volley Streak & Grace Window (Master Spec §4 & §6)
+    final brokenThisVolley = chaosBricksBrokenThisVolley;
+    chaosBricksBrokenThisVolley = 0;
+    if (brokenThisVolley > 0) {
+      chaosVolleyStreak++;
+      chaosTurnsWithoutBreak = 0;
+      if (brokenThisVolley >= 3 || chaosVolleyStreak >= 2) {
+        final mult = min(chaosVolleyStreak, 12);
+        final volleyBonus = (brokenThisVolley * 15 * mult).clamp(15, 2500);
+        stats.score += volleyBonus;
+        _checkLiveNewRecordCelebration();
+        if (brokenThisVolley >= 3 || chaosVolleyStreak >= 3) {
+          final praise = (chaosVolleyStreak >= 6 || brokenThisVolley >= 8)
+              ? I18n.bi('İNANILMAZ! x$chaosVolleyStreak', 'UNBELIEVABLE! x$chaosVolleyStreak')
+              : (chaosVolleyStreak >= 4 || brokenThisVolley >= 6)
+                  ? I18n.bi('MUHTEŞEM! x$chaosVolleyStreak', 'AWESOME! x$chaosVolleyStreak')
+                  : (chaosVolleyStreak >= 2 || brokenThisVolley >= 4)
+                      ? I18n.bi('HARİKA! x$chaosVolleyStreak', 'GREAT! x$chaosVolleyStreak')
+                      : I18n.bi('GÜZEL!', 'GOOD!');
+          final praiseColor = chaosVolleyStreak >= 6
+              ? const Color(0xFFFFD700)
+              : (chaosVolleyStreak >= 4 ? const Color(0xFFE040FB) : const Color(0xFF00E5FF));
+          particles.spawnFloatingText(
+            screenWidth * 0.5,
+            screenHeight * 0.34,
+            '$praise (+$volleyBonus)',
+            praiseColor,
+            isLarge: chaosVolleyStreak >= 3 || brokenThisVolley >= 5,
+          );
+          if (brokenThisVolley >= 5) {
+            particles.triggerShake(4.0, 0.18);
+          }
+        }
+      }
+    } else {
+      chaosTurnsWithoutBreak++;
+      if (chaosTurnsWithoutBreak >= chaosStreakGraceTurns) {
+        chaosVolleyStreak = 0;
+        chaosTurnsWithoutBreak = 0;
+      }
+    }
+
     final effectiveWave = stats.level;
-    final newRow = LevelDesign.buildChaosRow(effectiveWave, 0, screenWidth, turn: chaosTurnCounter);
+    // BBTAN Board Health & Mercy Cooldown (Master Spec §3.2 & §5)
+    final boardHealth = ChaosBoardEvaluator.evaluate(
+      bricks: bricks,
+      chaosFloorY: chaosFloorY,
+      chaosStock: chaosStock,
+    );
+    final triggerMercy = ChaosBoardEvaluator.shouldTriggerMercy(boardHealth, chaosMercyCooldown);
+    if (triggerMercy) {
+      chaosMercyCooldown = ChaosBoardEvaluator.mercyCooldownTurns;
+    } else if (chaosMercyCooldown > 0) {
+      chaosMercyCooldown--;
+    }
+
+    final newRow = LevelDesign.buildChaosRow(
+      effectiveWave,
+      0,
+      screenWidth,
+      turn: chaosTurnCounter,
+      mercyBoost: triggerMercy,
+    );
     for (final brick in newRow) {
       brick.y = brick.targetY - step;
     }
@@ -3362,6 +3489,7 @@ class GameController extends ChangeNotifier {
 
             ball.x = candidateX;
             ball.y = candidateY;
+            ball.prevY = candidateY;
             ball.vx = dirX * currentSpd;
             ball.vy = dirY * currentSpd;
 
@@ -3471,6 +3599,32 @@ class GameController extends ChangeNotifier {
         if (nearest != null && minDistSq > 220.0) {
           final steerX = (nearest.x + nearest.width / 2) > ball.x ? 38.0 : -38.0;
           ball.vx += steerX * dt;
+        }
+      }
+
+      // Kinetic Paddle Magnus Spin Curve (Arkanoid spin feel, speed-preserving)
+      if (currentMode != GameMode.chaos && ball.spin.abs() > 0.05 && !ball.isStuck) {
+        final spd = ball.speed;
+        if (spd > 20.0) {
+          final prevVySign = ball.vy >= 0 ? 1.0 : -1.0;
+          // Perpendicular lateral curve force proportional to spin
+          final nx = -ball.vy / spd;
+          final ny = ball.vx / spd;
+          final curveAccel = ball.spin * 155.0;
+          ball.vx += nx * curveAccel * dt;
+          ball.vy += ny * curveAccel * dt;
+          // Preserve exact speed and enforce vertical floor so spin never stalls or flips vy mid-air
+          final newSpd = ball.speed;
+          if (newSpd > 0.001) {
+            ball.vx = (ball.vx / newSpd) * spd;
+            ball.vy = (ball.vy / newSpd) * spd;
+          }
+          final minSpinVy = (spd * 0.28).clamp(35.0, 160.0);
+          if (ball.vy.abs() < minSpinVy || (ball.vy >= 0 ? 1.0 : -1.0) != prevVySign) {
+            ball.vy = prevVySign * minSpinVy;
+            final remVx = sqrt(max(0.0, spd * spd - ball.vy * ball.vy));
+            ball.vx = (ball.vx >= 0 ? 1.0 : -1.0) * remVx;
+          }
         }
       }
 
@@ -3698,11 +3852,46 @@ class GameController extends ChangeNotifier {
 
   bool _checkBallPaddleCollision(Ball ball) {
     final pr = paddle.rect;
-    if (ball.vy > 0 &&
-        ball.y + ball.radius >= pr.top &&
-        ball.y - ball.radius <= pr.bottom &&
-        ball.x + ball.radius >= pr.left &&
-        ball.x - ball.radius <= pr.right) {
+    final normalVerticalHit =
+        ball.y + ball.radius >= pr.top && ball.y - ball.radius <= pr.bottom;
+    // Swept CCD: only catches fast downward balls that were ABOVE pr.top on the previous
+    // sub-step and crossed through the paddle in a single step — never catches balls below pr.bottom.
+    final sweptTunnelHit =
+        ball.prevY + ball.radius <= pr.top + 2.0 && ball.y + ball.radius >= pr.top;
+    final verticallyHit = ball.vy > 0 && (normalVerticalHit || sweptTunnelHit);
+
+    final directHorizontalHit =
+        ball.x + ball.radius >= pr.left && ball.x - ball.radius <= pr.right;
+
+    // Paddle Coyote Edge-Rescue Forgiveness (strictly disabled for Ghost & Clumsy paddles):
+    // Rescues pixel-edge misses when the player just dashed the paddle across/toward the ball.
+    bool isCoyoteEdgeRescue = false;
+    if (verticallyHit && !directHorizontalHit && !paddle.isGhost && !paddle.isClumsy) {
+      final withinMargin = ball.x + ball.radius >= pr.left - paddleCoyoteEdgeMargin &&
+          ball.x - ball.radius <= pr.right + paddleCoyoteEdgeMargin;
+      final movingTowardBall =
+          (ball.x < pr.left && paddle.velocityX < -40.0) ||
+          (ball.x > pr.right && paddle.velocityX > 40.0);
+      final withinCoyoteSweep = paddle.coyoteTimer > 0 &&
+          ball.x + ball.radius >= paddle.coyoteLeftX - paddleCoyoteEdgeMargin &&
+          ball.x - ball.radius <= paddle.coyoteRightX + paddleCoyoteEdgeMargin;
+      if ((withinMargin && movingTowardBall) || (withinMargin && withinCoyoteSweep)) {
+        isCoyoteEdgeRescue = true;
+      }
+    }
+
+    if (verticallyHit && (directHorizontalHit || isCoyoteEdgeRescue)) {
+      if (isCoyoteEdgeRescue) {
+        paddleCoyoteSavesThisRun++;
+        particles.spawnShockwave(ball.x, pr.top, const Color(0xFF00E5FF), maxRadius: 42.0);
+        particles.spawnBurst(ball.x, pr.top, const Color(0xFF80D8FF), count: 10, speed: 130.0);
+        particles.spawnFloatingText(
+          ball.x.clamp(56.0, screenWidth - 56.0),
+          pr.top - 22.0,
+          I18n.bi('SON AN!', 'CLUTCH EDGE!'),
+          const Color(0xFF00E5FF),
+        );
+      }
 
       // Capture bottom near-death state before ball.y is repositioned to paddle top
       final isNearDeathBottom = (ball.y + ball.radius >= pr.bottom - 8.0);
@@ -3736,7 +3925,10 @@ class GameController extends ChangeNotifier {
       if (paddle.isSticky) {
         ball.isStuck = true;
         ball.stuckTimer = 0.0;
-        ball.stuckOffsetX = ball.x - paddle.x;
+        ball.spin = 0.0;
+        ball.pendingLaunchAngle = null;
+        ball.stuckOffsetX = (ball.x - paddle.x).clamp(ball.radius, max(ball.radius, paddle.width - ball.radius));
+        ball.x = paddle.x + ball.stuckOffsetX;
         ball.vy = 0;
         ball.vx = 0;
         ball.trail.clear(); // Yapışkan raket tuttuğunda iz tamamen yok olur, havada asılı kalmaz!
@@ -3777,6 +3969,7 @@ class GameController extends ChangeNotifier {
         final clumsySpeed = (baseSpeed * (0.85 + _rand.nextDouble() * 0.35)).clamp(180.0, 620.0);
         ball.vx = sin(randomAngle) * clumsySpeed;
         ball.vy = -cos(randomAngle) * clumsySpeed;
+        ball.spin = 0.0;
         particles.spawnBurst(ball.x, paddle.y, const Color(0xFF80D8FF), count: 14, speed: 150.0);
         particles.spawnFloatingText(ball.x, paddle.y - 14, 'KAYGAN!', const Color(0xFF80D8FF));
         audio.playSfx(GameSfx.steel);
@@ -3794,6 +3987,17 @@ class GameController extends ChangeNotifier {
         if (spinMag > 0) {
           vx = (vx / spinMag) * finalSpeed;
           vy = (vy / spinMag) * finalSpeed;
+        }
+        // Kinetic Magnus spin + Dash-Strike Sweet Spot on active paddle sweeps
+        if (paddle.velocityX.abs() > 140.0) {
+          ball.spin = (paddle.velocityX / 600.0).clamp(-1.0, 1.0) * 1.4;
+          if (paddle.velocityX.abs() > 260.0) {
+            paddle.dashStrikeTimer = 0.25;
+            paddleDashStrikesThisRun++;
+            particles.spawnBurst(ball.x, pr.top, const Color(0xFFFFD54F), count: 8, speed: 120.0);
+          }
+        } else {
+          ball.spin = 0.0;
         }
 
         // Son Tuğla Manyetizması / Sonar Güç Alanı (Smart Angle Guidance):
@@ -5182,7 +5386,27 @@ class GameController extends ChangeNotifier {
       isFrozen: b.isFrozen,
     );
 
-    if (stats.combo == BalanceConfig.feverComboThreshold || stats.combo == BalanceConfig.cosmicComboThreshold) {
+      if (stats.combo == 5 || stats.combo == 10 || stats.combo == 16 || stats.combo == 24) {
+        final praise = stats.combo >= 24
+            ? I18n.bi('İNANILMAZ! x${stats.combo}', 'UNBELIEVABLE! x${stats.combo}')
+            : (stats.combo >= 16
+                ? I18n.bi('EFSANE! x${stats.combo}', 'AWESOME! x${stats.combo}')
+                : (stats.combo >= 10
+                    ? I18n.bi('SÜPER! x${stats.combo}', 'GREAT! x${stats.combo}')
+                    : I18n.bi('HARİKA! x${stats.combo}', 'GOOD! x${stats.combo}')));
+        final praiseColor = stats.combo >= 16
+            ? const Color(0xFFFFD700)
+            : (stats.combo >= 10 ? const Color(0xFFE040FB) : const Color(0xFF00E5FF));
+        particles.spawnFloatingText(
+          (b.x + b.width / 2).clamp(72.0, screenWidth - 72.0),
+          (b.y - 18.0).clamp(64.0, screenHeight - 120.0),
+          praise,
+          praiseColor,
+          isLarge: stats.combo >= 10,
+        );
+      }
+
+      if (stats.combo == BalanceConfig.feverComboThreshold || stats.combo == BalanceConfig.cosmicComboThreshold) {
       GameEventBus().fire(
         ComboMilestoneEvent(
           comboCount: stats.combo,
@@ -5194,6 +5418,9 @@ class GameController extends ChangeNotifier {
     }
 
     if (currentMode == GameMode.chaos) {
+      if (!b.isBallPickup) {
+        chaosBricksBrokenThisVolley++;
+      }
       particles.spawnBurst(b.x + b.width / 2, b.y + b.height / 2, b.color, count: 4);
       audio.playSfx(GameSfx.breakBrick, combo: stats.combo, playbackRate: AudioManager.getPentatonicPitch(stats.combo));
       stats.score += (15 * activeCosmeticSynergy.scoreMultiplier).round();
@@ -7017,6 +7244,10 @@ class GameController extends ChangeNotifier {
     revivesUsed++;
     if (currentMode == GameMode.chaos) {
       clearChaosBottomRows(3);
+      chaosVolleyStreak = 0;
+      chaosTurnsWithoutBreak = 0;
+      chaosBricksBrokenThisVolley = 0;
+      chaosMercyCooldown = 1;
     } else {
       clearClassicBottomRows(3);
     }

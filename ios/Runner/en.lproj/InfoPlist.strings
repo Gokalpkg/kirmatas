@@ -1,2 +1,3 @@
 "CFBundleDisplayName" = "Brick Breaker";
 "CFBundleName" = "Brick Breaker";
+"NSUserTrackingUsageDescription" = "Your data will be used to show you more relevant ads. The game is fully playable whether you allow or not.";

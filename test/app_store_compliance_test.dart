@@ -22,13 +22,13 @@ void main() {
       expect(result, isA<bool>());
     });
 
-    test('PrivacyInfo.xcprivacy has NSPrivacyTracking false and DeviceID tracking false', () {
+    test('PrivacyInfo.xcprivacy declares NSPrivacyTracking true matching ATT prompt', () {
       final file = File('ios/Runner/PrivacyInfo.xcprivacy');
       expect(file.existsSync(), isTrue);
       final content = file.readAsStringSync();
-      final trackingRegex = RegExp(r'<key>NSPrivacyTracking<\/key>\s*<false\/>');
+      final trackingRegex = RegExp(r'<key>NSPrivacyTracking<\/key>\s*<true\/>');
       expect(trackingRegex.hasMatch(content), isTrue);
-      final deviceTrackingRegex = RegExp(r'<key>NSPrivacyCollectedDataTypeTracking<\/key>\s*<false\/>');
+      final deviceTrackingRegex = RegExp(r'<key>NSPrivacyCollectedDataTypeTracking<\/key>\s*<true\/>');
       expect(deviceTrackingRegex.hasMatch(content), isTrue);
     });
 
@@ -40,22 +40,28 @@ void main() {
       expect(regex.hasMatch(content), isTrue);
     });
 
-    test('Info.plist does NOT include NSUserTrackingUsageDescription to avoid ATT rejection without prompt', () {
-      final file = File('ios/Runner/Info.plist');
-      expect(file.existsSync(), isTrue);
-      final content = file.readAsStringSync();
-      expect(content.contains('NSUserTrackingUsageDescription'), isFalse);
+    test('Info.plist includes NSUserTrackingUsageDescription and AppDelegate invokes ATT prompt', () {
+      final plistFile = File('ios/Runner/Info.plist');
+      expect(plistFile.existsSync(), isTrue);
+      final plistContent = plistFile.readAsStringSync();
+      expect(plistContent.contains('NSUserTrackingUsageDescription'), isTrue);
+
+      final delegateFile = File('ios/Runner/AppDelegate.swift');
+      expect(delegateFile.existsSync(), isTrue);
+      final delegateContent = delegateFile.readAsStringSync();
+      expect(delegateContent.contains('ATTrackingManager.requestTrackingAuthorization'), isTrue);
     });
 
     test('RemoveAdsBilling.isIapEnabled is false', () {
       expect(RemoveAdsBilling.isIapEnabled, isFalse);
     });
 
-    test('Info.plist has iOS AdMob App ID and does not have Android AdMob App ID', () {
+    test('Info.plist has production iOS AdMob App ID and does not have Android or test AdMob App ID', () {
       final file = File('ios/Runner/Info.plist');
       expect(file.existsSync(), isTrue);
       final content = file.readAsStringSync();
-      expect(content.contains('ca-app-pub-3940256099942544~1458002511'), isTrue);
+      expect(content.contains('ca-app-pub-9694275729123906~7080052198'), isTrue);
+      expect(content.contains('ca-app-pub-3940256099942544~1458002511'), isFalse);
       expect(content.contains('ca-app-pub-9694275729123906~2311223088'), isFalse);
     });
 

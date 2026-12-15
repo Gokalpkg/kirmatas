@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../storage/save_manager.dart';
 import 'audio_manager.dart';
@@ -33,14 +34,14 @@ class AdManager extends ChangeNotifier {
   static const String tier3InterstitialAdUnitId = 'ca-app-pub-9694275729123906/4863118828';
 
   // iOS REWARDED ADS WATERFALL (kaunosgames@gmail.com)
-  static const String iosTier1RewardedAdUnitId = 'ca-app-pub-1103570772752092/7910199979';
-  static const String iosTier2RewardedAdUnitId = 'ca-app-pub-1103570772752092/1469089714';
-  static const String iosTier3RewardedAdUnitId = 'ca-app-pub-1103570772752092/6010969959';
+  static const String iosTier1RewardedAdUnitId = 'ca-app-pub-9694275729123906/4875514505';
+  static const String iosTier2RewardedAdUnitId = 'ca-app-pub-9694275729123906/4091373880';
+  static const String iosTier3RewardedAdUnitId = 'ca-app-pub-9694275729123906/7286055426';
 
   // iOS INTERSTITIAL ADS WATERFALL (kaunosgames@gmail.com)
-  static const String iosTier1InterstitialAdUnitId = 'ca-app-pub-1103570772752092/5599906414';
-  static const String iosTier2InterstitialAdUnitId = 'ca-app-pub-1103570772752092/9606425027';
-  static const String iosTier3InterstitialAdUnitId = 'ca-app-pub-1103570772752092/3288428680';
+  static const String iosTier1InterstitialAdUnitId = 'ca-app-pub-9694275729123906/3646193315';
+  static const String iosTier2InterstitialAdUnitId = 'ca-app-pub-9694275729123906/5575398838';
+  static const String iosTier3InterstitialAdUnitId = 'ca-app-pub-9694275729123906/6038433268';
 
   // Backward-compatibility aliases
   static const String tier1HighYieldAdUnitId = tier1RewardedAdUnitId;
@@ -117,6 +118,11 @@ class AdManager extends ChangeNotifier {
       return;
     }
 
+    // Apple ATT: show the system tracking prompt BEFORE any ad SDK init / data collection.
+    if (!kIsWeb && Platform.isIOS) {
+      await requestIosTrackingAuthorization();
+    }
+
     // Legal / GDPR / UMP Consent flow for EEA/UK & Apple ATT compliance
     if (!kIsWeb && (Platform.isIOS || Platform.isAndroid)) {
       final consentCompleter = Completer<void>();
@@ -155,6 +161,25 @@ class AdManager extends ChangeNotifier {
     }
 
     await _postConsentInit();
+  }
+
+  static const MethodChannel _trackingChannel = MethodChannel('kirmatas/tracking_permission');
+
+  /// Requests App Tracking Transparency permission (iOS 14+). Returns the raw
+  /// ATTrackingManager.AuthorizationStatus (0 notDetermined, 1 restricted, 2 denied, 3 authorized).
+  Future<int> requestIosTrackingAuthorization() async {
+    try {
+      // Give the first frame a moment so the prompt appears over the game UI.
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      final status = await _trackingChannel
+          .invokeMethod<int>('requestTrackingAuthorization')
+          .timeout(const Duration(seconds: 60), onTimeout: () => 0);
+      debugPrint('AdManager: ATT status = $status');
+      return status ?? 0;
+    } catch (e) {
+      debugPrint('AdManager: ATT request error: $e');
+      return 0;
+    }
   }
 
   Future<void> _postConsentInit() async {

@@ -1468,6 +1468,7 @@ class LevelDesign {
     bool isInitialBoard = false,
     int turn = 0,
     bool allowPickupOnInitialRow = true,
+    bool mercyBoost = false,
   }) {
     final rand = Random(wave * 20011 + (row * 101) + (turn * 37) + 7);
     final bw = (screenWidth - chaosMargin * 2 - chaosGap * (chaosCols - 1)) / chaosCols;
@@ -1476,9 +1477,10 @@ class LevelDesign {
 
     // Nerfed ball pickup accumulation: ~38% chance per row (not 100% every row).
     // On the initial board, only allow on designated row to avoid starting with too many balls.
+    // Mercy Boost (fairness cooldown): guarantees a clutch +1 Ball Pickup when board is critical.
     final bool spawnPickup = isInitialBoard
         ? allowPickupOnInitialRow
-        : (rand.nextDouble() < 0.38);
+        : (mercyBoost || rand.nextDouble() < 0.38);
     final int pickupCol = spawnPickup ? rand.nextInt(chaosCols) : -1;
     // Pick 1-2 empty corridor columns for trick shot ricochets
     final emptyCol1 = (pickupCol >= 0) ? (pickupCol + 2) % chaosCols : 1;
@@ -1540,25 +1542,27 @@ class LevelDesign {
       // 16% chance of a high-resistance Tank brick (1.6x - 2.0x HP) that requires ricocheting tactics!
       final int baseHp = max(1, wave);
       final bool isTankBrick = rand.nextDouble() < 0.16 && wave >= 5;
-      final int hp;
+      final int rawHp;
       if (wave <= 1) {
-        hp = (row == 0) ? 1 : (1 + rand.nextInt(2));
+        rawHp = (row == 0) ? 1 : (1 + rand.nextInt(2));
       } else if (wave <= 3) {
-        hp = 2 + rand.nextInt(3);
+        rawHp = 2 + rand.nextInt(3);
       } else if (isTankBrick) {
         // High-resistance challenge brick (e.g. at wave 60, HP ~ 100-130)
-        hp = (baseHp * 1.7).round() + rand.nextInt(max(3, (baseHp * 0.35).round()));
+        rawHp = (baseHp * 1.7).round() + rand.nextInt(max(3, (baseHp * 0.35).round()));
       } else {
         // Standard brick closely tracking wave count
         final variance = max(2, (baseHp * 0.22).round());
-        hp = max(1, (baseHp * 0.95).round() + rand.nextInt(variance + 1));
+        rawHp = max(1, (baseHp * 0.95).round() + rand.nextInt(variance + 1));
       }
+      final int hp = mercyBoost ? max(1, (rawHp * 0.80).round()) : rawHp;
 
       // Colors strictly reflect HP level in Chaos mode
       final color = getChaosBrickColor(hp);
 
       final specialRoll = rand.nextDouble();
-      if (specialRoll < 0.10) {
+      final dynamiteThreshold = mercyBoost ? 0.18 : 0.10;
+      if (specialRoll < dynamiteThreshold) {
         // Dynamite brick: HP scales with wave, dealing damage equal to its maxHp upon detonation!
         final int dynHp;
         if (wave <= 1) {

@@ -1,2 +1,3 @@
 "CFBundleDisplayName" = "Kırmataş";
 "CFBundleName" = "Kırmataş";
+"NSUserTrackingUsageDescription" = "Verilerin sana daha uygun reklamlar göstermek için kullanılır. İzin versen de vermesen de oyun tamamen oynanabilir.";
