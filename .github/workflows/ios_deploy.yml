@@ -108,6 +108,7 @@ jobs:
 
       - name: Install Dependencies
         run: |
+          flutter config --no-enable-swift-package-manager
           mkdir -p build/ios/SourcePackages
           flutter pub get
           cd ios
